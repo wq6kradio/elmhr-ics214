@@ -1,0 +1,68 @@
+# ELMHR ICS-214 Activity Log  --  Copyright 2026 Don Chase, WQ6K
+# Free for non-commercial use under the PolyForm Noncommercial License 1.0.0 (see LICENSE.md).
+#
+# Started by start.sh / start.bat:   docker compose --env-file settings.env up -d
+# Three small containers: InfluxDB (stores the log), the ICS-214 service, and Grafana (the dashboard).
+name: elmhr-ics214
+
+services:
+  influxdb:
+    image: influxdb:2.7
+    restart: unless-stopped
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: elmhr
+      DOCKER_INFLUXDB_INIT_PASSWORD: elmhr-ics214-db
+      DOCKER_INFLUXDB_INIT_ORG: elmhr
+      DOCKER_INFLUXDB_INIT_BUCKET: cwlp
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: elmhr-ics214-local-token   # InfluxDB is not reachable from outside the kit
+    volumes:
+      - influx-data:/var/lib/influxdb2
+      - influx-config:/etc/influxdb2
+
+  ics214:
+    image: python:3.12-slim
+    restart: unless-stopped
+    depends_on: [influxdb]
+    environment:
+      CALLSIGN: ${CALLSIGN:-N0CALL}
+      TZ: ${TIMEZONE:-PST8PDT,M3.2.0,M11.1.0}
+      ICS214_URL: ${ICS214_URL:-http://localhost:8214}
+      ICS214_BIND: 0.0.0.0
+      ICS214_DATA: /data
+      INFLUX_URL: http://influxdb:8086
+      INFLUX_ORG: elmhr
+      INFLUX_BUCKET: cwlp
+      INFLUX_TOKEN: elmhr-ics214-local-token
+      DS_UID: elmhr-influx
+      DASH_OUT: /dashboards/ics214.json
+    volumes:
+      - ./app:/app:ro
+      - ics214-data:/data
+      - dashboards:/dashboards
+    command: ["python3", "-u", "/app/start.py"]
+    ports:
+      - "${LISTEN:-127.0.0.1}:8214:8214"
+
+  grafana:
+    image: grafana/grafana:12.3.0
+    restart: unless-stopped
+    depends_on: [ics214]
+    environment:
+      GF_PLUGINS_PREINSTALL: volkovlabs-form-panel
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-elmhr}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /dashboards/ics214.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - dashboards:/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "${LISTEN:-127.0.0.1}:${GRAFANA_PORT:-3000}:3000"
+
+volumes:
+  influx-data:
+  influx-config:
+  ics214-data:
+  dashboards:
+  grafana-data:
