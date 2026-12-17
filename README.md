@@ -6,9 +6,11 @@ A net-control and incident logbook for ARES / RACES operators, built on Grafana.
 
 - **Log activity** with one line per entry. The time is stamped automatically.
 - **Start and end shifts** (nets or incidents). Today's date is added to the name for you.
-- **Net check-in buttons**: tap a station on your roster to check it in or out, or type in a visitor.
+- **Teams**: save as many rosters as you need (net roster, parade crew, shelter team) and pick one when you start a shift.
+- **Net check-in buttons**: tap a station on the team to check it in or out, or type in a visitor.
+- **Roles and locations**: give a station a post like "Shelter 2" or "Tower & Main" and it shows on its button.
+- **Paste a list**: add a whole roster at once, one station per line, e.g. `KK7ROJ Bob | Shelter 2`.
 - **Live counts** of stations on net now, checked out, and total.
-- **Roster editor** to add or remove your regular stations.
 - **Net scripts** for the preamble and closing, with `{NET}`, `{COUNT}`, `{DATE}`, `{TIME}` and `{OP}` filled in for reading on air.
 - **ICS-214 export**: download a CSV for the shift, or put it in Pat's Winlink Outbox (needs Pat, see Notes).
 - **Delete shift** to clear out practice nets.
@@ -45,7 +47,7 @@ On a Raspberry Pi go-kit, pick option **2** during setup. Phones and laptops on 
 
 ## Everyday use
 
-- **Stop:** run `stop.bat` or `./stop.sh`. Your log, roster and scripts are kept.
+- **Stop:** run `stop.bat` or `./stop.sh`. Your log, teams and scripts are kept.
 - **Start again:** run `start.bat` or `./start.sh`. On a Pi, the kit starts by itself at every power-up.
 - **Change callsign or password:** run `./start.sh setup`. On Windows, delete `settings.env` and run `start.bat` again.
 - **Time zone:** Pacific time is the default. To change it, edit `TIMEZONE` in `settings.env`, then start again.
