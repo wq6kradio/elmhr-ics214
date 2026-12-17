@@ -200,11 +200,39 @@ def winlink(to, sh):
 
 
 # ---------------------------------------------------------------- net roster
-def roster_file():
-    """[(call, name)] from net-roster.txt, in file order (comments after # are ignored)."""
+DEFAULT_TEAM = "Net roster"
+TEAMS = os.path.join(HOME, "teams")                 # one file per team: teams/<Team name>.txt
+
+
+def team_name(t):
+    return re.sub(r"[^\w .'-]", "", str(t or "")).strip()[:30]
+
+
+def teams():
+    """Team names: the default net roster first, then the saved teams."""
+    try:
+        extra = sorted(f[:-4] for f in os.listdir(TEAMS) if f.endswith(".txt"))
+    except OSError:
+        extra = []
+    return [DEFAULT_TEAM] + [t for t in extra if t != DEFAULT_TEAM]
+
+
+def team_path(t):
+    t = team_name(t)
+    return ROSTER if not t or t == DEFAULT_TEAM else os.path.join(TEAMS, t + ".txt")
+
+
+def current_team(q_team=""):
+    """The running shift's team, else the one asked for, else the default."""
+    t = shift().get("team") or team_name(q_team)
+    return t if t in teams() else DEFAULT_TEAM
+
+
+def roster_file(team=""):
+    """[(call, name)] from the team's roster file, in file order (comments after # are ignored)."""
     out = []
     try:
-        for line in open(ROSTER):
+        for line in open(team_path(team)):
             parts = line.split("#")[0].split(None, 1)
             if parts and clean_call(parts[0]):
                 out.append((clean_call(parts[0]), parts[1].strip() if len(parts) > 1 else ""))
@@ -213,28 +241,34 @@ def roster_file():
     return out
 
 
-def roster():
-    """Roster stations, then visitors who checked in this shift, each with in/out status."""
-    s, names = shift(), dict(roster_file())
+def roster(team=""):
+    """Roster stations (the shift's team), then visitors who checked in this shift, each with in/out status."""
+    s, names = shift(), dict(roster_file(current_team(team)))
     st = checkins(s.get("name", "")) if s else {}
     order = dict.fromkeys(list(names) + list(st))
-    return s, [{"call": c, "name": names.get(c, ""), "status": st.get(c, ("", ""))[0], "at": st.get(c, ("", ""))[1]} for c in order]
+    out = []
+    for c in order:
+        nm, _, role = names.get(c, "").partition("|")       # roster line: CALL  name | role or location
+        out.append({"call": c, "name": nm.strip(), "role": role.strip(),
+                    "status": st.get(c, ("", ""))[0], "at": st.get(c, ("", ""))[1]})
+    return s, out
 
 
-def roster_edit(action, call, name):
-    """Add or remove one station line, keeping comments and order."""
+def roster_edit(action, call, name, team=""):
+    """Add or remove one station line in a team's roster, keeping comments and order."""
+    path = team_path(team)
     try:
-        lines = open(ROSTER).read().splitlines()
+        lines = open(path).read().splitlines()
     except OSError:
         lines = ["# ELMHR net roster: one station per line (CALL  optional name)"]
     keep = [l for l in lines if clean_call((l.split("#")[0].split() or [""])[0]) != call]
     if action == "remove" and len(keep) == len(lines):
         raise Oops("%s is not on the roster" % call, 409)
     if action == "add":
-        if len(keep) != len(lines):
+        if len(keep) != len(lines) and not name:
             raise Oops("%s is already on the roster" % call, 409)
-        keep.append(("%s  %s" % (call, name)).strip())
-    open(ROSTER, "w").write("\n".join(keep) + "\n")
+        keep.append(("%s  %s" % (call, name)).strip())       # an existing station is updated (new name / role)
+    open(path, "w").write("\n".join(keep) + "\n")
 
 
 # ---------------------------------------------------------------- net scripts
@@ -285,15 +319,19 @@ def fill(text, picked=""):
 # ---------------------------------------------------------------- GET handlers  (query dict -> response)
 def get_shift(q):
     s = shift()
-    return {"active": bool(s), "name": s.get("name", ""), "start": s.get("start", 0), "mode": s.get("mode", "inout")}
+    return {"active": bool(s), "name": s.get("name", ""), "start": s.get("start", 0), "mode": s.get("mode", "inout"),
+            "team": s.get("team", DEFAULT_TEAM) if s else ""}
 
 
 def get_roster(q):
-    s, st = roster()
-    opts = [{"value": x["call"], "label": x["call"] + {"in": " \u2713", "out": " (out)"}.get(x["status"], "")} for x in st]
-    return {"shift": s.get("name", ""), "mode": s.get("mode", "inout"), "stations": st,
+    s, st = roster(q.get("team", ""))
+    opts = [{"value": x["call"], "label": x["call"] + (" \u00b7 " + x["role"] if x["role"] else "")
+             + {"in": " \u2713", "out": " (out)"}.get(x["status"], "")} for x in st]
+    t = current_team(q.get("team", ""))
+    return {"shift": s.get("name", ""), "mode": s.get("mode", "inout"), "stations": st, "team": t, "rteam": t,
+            "teams": teams(), "teamsjson": json.dumps([{"value": n, "label": n} for n in teams()]),
             **{"roster%d" % i: "" for i in range(8)},          # clears the 8 button rows after each tap
-            "rosterjson": json.dumps(opts if s else [])}
+            "rosterjson": json.dumps(opts)}      # roster shows even before a shift starts
 
 
 def get_scripts(q):
@@ -328,9 +366,12 @@ def post_shift(b):
             write(s["name"], OP, "SHIFT END")
         name = "%s %s" % (datetime.now().strftime("%Y-%m-%d"), name)
         mode = "in" if str(b.get("mode", "inout")) == "in" else "inout"
-        json.dump({"name": name, "start": int(time.time()), "mode": mode}, open(STATE, "w"))
-        write(name, OP, "SHIFT START")
-        return {"ok": True, "name": name, "mode": mode}
+        team = team_name(b.get("team")) or DEFAULT_TEAM
+        if team not in teams():
+            raise Oops("no team called %s" % team, 404)
+        json.dump({"name": name, "start": int(time.time()), "mode": mode, "team": team}, open(STATE, "w"))
+        write(name, OP, "SHIFT START (team %s)" % team)
+        return {"ok": True, "name": name, "mode": mode, "team": team}
     if act == "end":
         if not s:
             raise Oops("no shift is running")
@@ -352,12 +393,52 @@ def post_log(b):
 
 
 def post_roster(b):
+    act = str(b.get("action", "add"))
+    if act == "newteam":
+        t = team_name(b.get("newteam"))
+        if not t:
+            raise Oops("type a name for the new team")
+        if t in teams():
+            raise Oops("team %s already exists" % t, 409)
+        os.makedirs(TEAMS, exist_ok=True)
+        open(team_path(t), "w").write("# ELMHR team %s: one station per line (CALL  optional name)\n" % t)
+        return {"ok": True, "call": t, "action": act, "team": t}
+    team = team_name(b.get("team")) or DEFAULT_TEAM
+    if team not in teams():
+        raise Oops("no team called %s" % team, 404)
+    if act == "delteam":
+        if team == DEFAULT_TEAM:
+            raise Oops("the Net roster team can't be deleted (empty it instead)")
+        if shift().get("team") == team:
+            raise Oops("end the shift using team %s first" % team, 409)
+        os.remove(team_path(team))
+        return {"ok": True, "call": team, "action": act, "team": DEFAULT_TEAM}
+    if act == "import":
+        n, skipped = 0, []
+        have = dict(roster_file(team))
+        for line in (urllib.parse.unquote(b["paste_uri"]) if "paste_uri" in b else str(b.get("paste", ""))).replace(",", " ").splitlines():
+            parts = line.split("#")[0].split(None, 1)
+            c = clean_call(parts[0]) if parts else ""
+            if c and not re.fullmatch(r"[A-Z0-9]{1,3}\d[A-Z]{1,4}(-\d{1,2}|/[A-Z0-9]+)?", c):
+                c = ""                                       # not a callsign (e.g. a heading line)
+            if not c:
+                if parts:
+                    skipped.append(parts[0])
+                continue
+            rest = one_line(parts[1], 60) if len(parts) > 1 else ""
+            if c in have and not rest:
+                continue
+            roster_edit("add", c, rest, team)
+            have[c], n = rest, n + 1
+        return {"ok": True, "call": "%d stations" % n, "action": act, "team": team,
+                "skipped": skipped[:10]}
+    act = "remove" if act == "remove" else "add"
     call = clean_call(b.get("call", ""))
-    act = "remove" if str(b.get("action", "")) == "remove" else "add"
     if not call:
         raise Oops("type a callsign")
-    roster_edit(act, call, one_line(re.sub(r"#", " ", str(b.get("name", ""))), 30))
-    return {"ok": True, "call": call, "action": act}
+    nm, role = one_line(re.sub(r"[#|]", " ", str(b.get("name", ""))), 30), one_line(re.sub(r"[#|]", " ", str(b.get("role", ""))), 24)
+    roster_edit(act, call, nm + (" | " + role if role else ""), team)
+    return {"ok": True, "call": call, "action": act, "team": team}
 
 
 def post_checkin(b):

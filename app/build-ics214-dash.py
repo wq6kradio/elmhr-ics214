@@ -119,12 +119,15 @@ shift_form = form(
     2, "Shift", grid(14, 0, 10, 6),
     [radio("action", "Action", 16, [("start", "Start shift"), ("end", "End shift")], "start"),
      radio("mode", "Check-ins", 16, [("inout", "In + out"), ("in", "In only")], "inout"),
-     el("name", "Incident / net", width=30, label=16, tooltip="e.g. Centralia ARES Sunday net (today's date is added for you)")],
-    "/shift", payload(action=val("action", "start"), mode=val("mode", "inout"), name=val("name")),
+     el("name", "Incident / net", width=30, label=16, tooltip="e.g. Centralia ARES Sunday net (today's date is added for you)"),
+     code_radio("team", "Team", 16, from_hidden("teamsjson", "JSON.parse((e && e.value) || '[]')", "[]")),
+     el("teamsjson", "teamsjson", hidden=True)],
+    "/shift", payload(action=val("action", "start"), mode=val("mode", "inout"), name=val("name"), team=val("team", "Net roster")),
     "    context.grafana.notifySuccess(['ICS-214', (%s === 'end' ? 'Shift ended: ' : 'Shift started: ') + j.name]);\n"
     "    context.panel.setFormValue({ name: '' });\n"
-    "    context.grafana.locationService.partial({ 'var-shift': j.name }, true);" % val("action", None),
-    "Apply")
+    "    context.grafana.locationService.partial({ 'var-shift': j.name }, true);\n"
+    "    setTimeout(() => location.reload(), 1200);   // check-in buttons switch to the shift's team" % val("action", None),
+    "Apply", initial={"method": "GET", "url": API + "/roster", "code": ""})
 
 # ---------------------------------------------------------------- row 2: net check-in buttons + Winlink
 ROWS, PER_ROW = 8, 4   # up to 32 station buttons, 4 per row
@@ -165,21 +168,29 @@ LAST_STATUS = (SHIFT_ROWS + '  |> filter(fn: (r) => r.note == "checked in" or r.
 COUNTS = (("A", "On net now", "green", "  |> sum()\n"),
           ("B", "Checked out", "orange", "  |> map(fn: (r) => ({r with _value: 1 - r._value}))\n  |> sum()\n"),
           ("C", "Stations total", "blue", "  |> count()\n"))
-counts = stat(8, "Check-ins: ${shift}", grid(0, 15, 12, 5), [(r, LAST_STATUS + q) for r, _, _, q in COUNTS],
+counts = stat(8, "Check-ins: ${shift}", grid(0, 15, 12, 14), [(r, LAST_STATUS + q) for r, _, _, q in COUNTS],
               {"decimals": 0, "noValue": "0", "color": {"mode": "fixed", "fixedColor": "blue"}},
               [{"matcher": {"id": "byFrameRefID", "options": r},
                 "properties": [{"id": "displayName", "value": n}, {"id": "color", "value": {"mode": "fixed", "fixedColor": c}}]} for r, n, c, _ in COUNTS],
               textMode="value_and_name", orientation="vertical", reduceOptions={"calcs": ["lastNotNull"], "fields": ""})
 
 editor = form(
-    9, "Roster editor (your regular net stations)", grid(12, 15, 12, 5),
-    [radio("ract", "Action", 10, [("add", "Add"), ("remove", "Remove")], "add"),
-     el("rcall", "Callsign", width=14, label=10),
-     el("rname", "Name", width=20, label=10, tooltip="Optional, e.g. Bob")],
-    "/roster", payload(action=val("ract", "add"), call=val("rcall"), name=val("rname")),
-    "    context.grafana.notifySuccess(['Roster', j.call + (j.action === 'remove' ? ' removed' : ' added')]);\n"
-    "    context.panel.setFormValue({ rcall: '', rname: '' });",
-    "Save")
+    9, "Teams and rosters: 1 pick what to do, 2 pick the team, 3 type, 4 tap Save", grid(12, 15, 12, 14),
+    [radio("ract", "1. What", 16, [("add", "Add / update station"), ("remove", "Remove station"), ("import", "Paste a list"), ("newteam", "New team"), ("delteam", "Delete team")], "add"),
+     code_radio("rteam", "2. Team", 16, from_hidden("teamsjson", "JSON.parse((e && e.value) || '[]')", "[]")),
+     el("teamsjson", "teamsjson", hidden=True),
+     el("rcall", "3. Callsign", width=14, label=16),
+     el("rname", "   Name", width=20, label=16, tooltip="Optional, e.g. Bob"),
+     el("rrole", "   Role / location", width=20, label=16, tooltip="Optional, shown on the station's button, e.g. Shelter 2 or Net relay"),
+     el("paste", "   List to paste", "textarea", label=16, rows=5,
+        tooltip="Only for Paste a list: one station per line, e.g.  KK7ROJ Bob | Shelter 2"),
+     el("newteam", "   New team name", width=24, label=16, tooltip="Only for New team, e.g. Shelter team")],
+    "/roster", payload(action=val("ract", "add"), team=val("rteam", "Net roster"), call=val("rcall"), name=val("rname"), role=val("rrole"), newteam=val("newteam"), paste_uri="encodeURIComponent(%s)" % val("paste")),
+    "    const W = {add: ' saved in ' + j.team, remove: ' removed from ' + j.team, import: ' added to ' + j.team + ((j.skipped || []).length ? ' (skipped: ' + j.skipped.join(' ') + ')' : ''), newteam: ' team created', delteam: ' team deleted'};\n"
+    "    context.grafana.notifySuccess(['Teams', j.call + W[j.action]]);\n"
+    "    context.panel.setFormValue({ rcall: '', rname: '', rrole: '', newteam: '', paste: '' });\n"
+    "    setTimeout(() => location.reload(), 1200);   // redraw the check-in buttons with the new station",
+    "4. Save", initial={"method": "GET", "url": API + "/roster", "code": ""})
 
 # ---------------------------------------------------------------- row 4: net script (On air = tokens filled in / Edit template)
 RELOAD_SCRIPT = ("if (context.element.id !== 'sname' && context.element.id !== 'sview') return;\n"
@@ -188,7 +199,7 @@ RELOAD_SCRIPT = ("if (context.element.id !== 'sname' && context.element.id !== '
                  "fetch('%s/scripts?fill=' + (air ? 1 : 0) + '&shift=' + encodeURIComponent('${shift}') + '&name=' + encodeURIComponent(nm)).then((r) => r.json())\n"
                  "  .then((j) => context.panel.patchFormValue({ stext: j.stext }));" % (val("sname"), val("sview", "air"), API))
 netscript = form(
-    10, "Net script (read on air; edit and Save script to change it)", grid(0, 20, 24, 15),
+    10, "Net script (read on air; edit and Save script to change it)", grid(0, 29, 24, 15),
     [radio("sview", "View", 10, [("air", "On air (filled in)"), ("edit", "Edit template")], "air"),
      code_radio("sname", "Script", 10, from_hidden("scriptsjson", "JSON.parse((e && e.value) || '[]')", "[]")),
      el("scriptsjson", "scriptsjson", hidden=True),
@@ -203,19 +214,19 @@ netscript = form(
 status_q = (BASE + '  |> filter(fn: (r) => r._field == "note" and (r._value == "SHIFT START" or r._value == "SHIFT END"))\n'
             '  |> group()\n  |> last()\n'
             '  |> map(fn: (r) => ({_value: if r._value == "SHIFT START" then "ON SHIFT: " + r.shift else "No shift running"}))\n')
-status = stat(3, "Current shift", grid(0, 35, 10, 4), [("A", status_q)],
+status = stat(3, "Current shift", grid(0, 44, 10, 4), [("A", status_q)],
               {"noValue": "No shift running", "color": {"mode": "thresholds"},
                "mappings": [{"type": "regex", "options": {"pattern": "^ON SHIFT.*", "result": {"color": "green"}}},
                             {"type": "value", "options": {"No shift running": {"color": "text"}}}],
                "thresholds": {"mode": "absolute", "steps": [{"color": "text", "value": None}]}}, [],
               textMode="value", reduceOptions={"calcs": ["lastNotNull"], "fields": "/.*/"})
 
-csv_link = {"id": 4, "type": "text", "title": "End of shift", "gridPos": grid(10, 35, 7, 4),
+csv_link = {"id": 4, "type": "text", "title": "End of shift", "gridPos": grid(10, 44, 7, 4),
             "options": {"mode": "markdown", "content":
                         "### [⬇ Download ICS-214 CSV](%s/csv?shift=${shift:percentencode})\nfor the shift picked in the *Shift* drop-down" % API}}
 
 delbox = form(
-    11, "Delete shift (erases the shift picked above)", grid(17, 35, 7, 4),
+    11, "Delete shift (erases the shift picked above)", grid(17, 44, 7, 4),
     [el("confirm", "Type DELETE", width=10, label=15, tooltip="Permanently erases every entry of the shift picked in the Shift drop-down")],
     "/deleteshift", payload(shift="'${shift}'", confirm=val("confirm")),
     "    context.grafana.notifySuccess(['ICS-214', 'Deleted ' + j.shift]);\n"
@@ -231,7 +242,7 @@ table_q = (SHIFT_ROWS + '  |> group()\n'
            '  |> map(fn: (r) => ({r with mhz: if exists r.freq then r.freq / 1000000.0 else 0.0}))\n'
            '  |> keep(columns: ["_time", "call", "note", "mhz", "mode", "radio"])\n  |> sort(columns: ["_time"], desc: true)\n')
 table = {"id": 5, "type": "table", "title": "Activity log: ${shift} (newest first)", "datasource": DS,
-         "gridPos": grid(0, 39, 24, 14), "targets": [{"refId": "A", "datasource": DS, "query": table_q}],
+         "gridPos": grid(0, 48, 24, 14), "targets": [{"refId": "A", "datasource": DS, "query": table_q}],
          "transformations": [{"id": "organize", "options": {"indexByName": {k: i for i, k in enumerate(COLUMNS)},
                                                              "renameByName": {k: v[0] for k, v in COLUMNS.items()}}}],
          "fieldConfig": {"defaults": {"custom": {"align": "left"}}, "overrides": [
@@ -240,7 +251,7 @@ table = {"id": 5, "type": "table", "title": "Activity log: ${shift} (newest firs
          "options": {"showHeader": True, "cellHeight": "sm"}}
 
 # ---------------------------------------------------------------- row 7: credit line
-credit = {"id": 12, "type": "text", "title": "", "transparent": True, "gridPos": grid(0, 53, 24, 2),
+credit = {"id": 12, "type": "text", "title": "", "transparent": True, "gridPos": grid(0, 62, 24, 2),
           "options": {"mode": "markdown", "content": "<div style=\"text-align:center;opacity:0.7\">%s</div>" % CREDIT}}
 
 # ---------------------------------------------------------------- dashboard
