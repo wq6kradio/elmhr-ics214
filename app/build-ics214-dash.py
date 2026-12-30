@@ -130,7 +130,7 @@ shift_form = form(
     "Apply", initial={"method": "GET", "url": API + "/roster", "code": ""})
 
 # ---------------------------------------------------------------- row 2: net check-in buttons + Winlink
-ROWS, PER_ROW = 8, 4   # up to 32 station buttons, 4 per row
+ROWS, PER_ROW = 15, 4   # up to 60 station buttons, 4 per row (more: type the call in Visitor)
 TAP_CHECKIN = ("const CALL = context.element.value;\n(async () => {\n"
                "const r = await fetch('%s/checkin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ call: CALL }) });\n"
                "const j = await r.json();\n"
@@ -176,7 +176,7 @@ counts = stat(8, "Check-ins: ${shift}", grid(0, 15, 12, 14), [(r, LAST_STATUS + 
 
 editor = form(
     9, "Teams and rosters: 1 pick what to do, 2 pick the team, 3 type, 4 tap Save", grid(12, 15, 12, 14),
-    [radio("ract", "1. What", 16, [("add", "Add / update station"), ("remove", "Remove station"), ("import", "Paste a list"), ("newteam", "New team"), ("delteam", "Delete team")], "add"),
+    [radio("ract", "1. What", 16, [("add", "Add / update station"), ("remove", "Remove station"), ("import", "Paste a list"), ("newteam", "New team"), ("delteam", "Delete team"), ("sort", "Button order")], "add"),
      code_radio("rteam", "2. Team", 16, from_hidden("teamsjson", "JSON.parse((e && e.value) || '[]')", "[]")),
      el("teamsjson", "teamsjson", hidden=True),
      el("rcall", "3. Callsign", width=14, label=16),
@@ -184,9 +184,10 @@ editor = form(
      el("rrole", "   Role / location", width=20, label=16, tooltip="Optional, shown on the station's button, e.g. Shelter 2 or Net relay"),
      el("paste", "   List to paste", "textarea", label=16, rows=5,
         tooltip="Only for Paste a list: one station per line, e.g.  KK7ROJ Bob | Shelter 2"),
-     el("newteam", "   New team name", width=24, label=16, tooltip="Only for New team, e.g. Shelter team")],
-    "/roster", payload(action=val("ract", "add"), team=val("rteam", "Net roster"), call=val("rcall"), name=val("rname"), role=val("rrole"), newteam=val("newteam"), paste_uri="encodeURIComponent(%s)" % val("paste")),
-    "    const W = {add: ' saved in ' + j.team, remove: ' removed from ' + j.team, import: ' added to ' + j.team + ((j.skipped || []).length ? ' (skipped: ' + j.skipped.join(' ') + ')' : ''), newteam: ' team created', delteam: ' team deleted'};\n"
+     el("newteam", "   New team name", width=24, label=16, tooltip="Only for New team, e.g. Shelter team"),
+     radio("rsort", "   Button order", 16, [("suffix", "By suffix (ROJ, K...)"), ("team", "Team order (as entered)"), ("call", "By call sign A-Z")], "suffix")],
+    "/roster", payload(action=val("ract", "add"), team=val("rteam", "Net roster"), call=val("rcall"), name=val("rname"), role=val("rrole"), newteam=val("newteam"), sort=val("rsort", "suffix"), paste_uri="encodeURIComponent(%s)" % val("paste")),
+    "    const W = {add: ' saved in ' + j.team, remove: ' removed from ' + j.team, import: ' added to ' + j.team + ((j.skipped || []).length ? ' (skipped: ' + j.skipped.join(' ') + ')' : ''), newteam: ' team created', delteam: ' team deleted', sort: ' buttons now sorted ' + {suffix: 'by suffix', team: 'in team order', call: 'by call sign'}[j.sort]};\n"
     "    context.grafana.notifySuccess(['Teams', j.call + W[j.action]]);\n"
     "    context.panel.setFormValue({ rcall: '', rname: '', rrole: '', newteam: '', paste: '' });\n"
     "    setTimeout(() => location.reload(), 1200);   // redraw the check-in buttons with the new station",

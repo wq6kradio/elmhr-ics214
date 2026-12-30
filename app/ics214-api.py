@@ -17,7 +17,7 @@ that the recorder (rig-poll.py) saw in the last 2 minutes, and is stored in Infl
   GET  /scripts?name=&fill=1&shift=  net script text; fill=1 replaces {NET} {COUNT} ... for reading on air
   POST /script  {"name":"2-closing","view":"edit","text_uri":"..."}
   POST /deleteshift {"shift":NAME,"confirm":"DELETE"}
-  GET  /csv?shift=NAME               ICS-214 CSV download
+  GET  /csv?shift=NAME               ICS-214 CSV download   (GET /text?shift= plain text, GET /shifts all shift names)
   GET  /prefs ; POST /winlink {"to":"W7EOC","shift":NAME}   ICS-214 into Pat's Outbox (text + CSV attached)
 
 Listens on 127.0.0.1:8214 (ICS214_BIND changes that).   Operator callsign: CALLSIGN or OP_CALL (default WQ6K)
@@ -172,12 +172,8 @@ def to_csv(sh):
     return out.getvalue()
 
 
-def winlink(to, sh):
-    """Compose the ICS-214 (plain text + CSV attached) into Pat's Outbox."""
-    pat = shutil.which("pat")
-    if not pat:
-        raise Oops("Winlink send needs Pat on this computer. Use Download ICS-214 CSV and attach it in your Winlink program.")
-    rows = entries(sh)
+def report_lines(sh, rows):
+    """The ICS-214 as plain text lines (Winlink message body, USB-stick copy)."""
     lines = ["ICS 214 ACTIVITY LOG", "1. Incident Name: " + sh]
     if rows:
         lines.append("2. Operational Period: %s to %s" % (local(rows[0]["_time"]).strftime("%Y-%m-%d %H:%M"),
@@ -185,6 +181,16 @@ def winlink(to, sh):
     lines += ["3. Name: %s   ICS Position: Radio Operator" % OP, "", "%-5s %-10s %-9s %s" % ("TIME", "STATION", "MHZ", "NOTABLE ACTIVITY")]
     for r in rows:
         lines.append("%-5s %-10s %-9s %s" % (local(r["_time"]).strftime("%H:%M"), r.get("call", ""), mhz(r) or "-", r.get("note", "")))
+    return lines
+
+
+def winlink(to, sh):
+    """Compose the ICS-214 (plain text + CSV attached) into Pat's Outbox."""
+    pat = shutil.which("pat")
+    if not pat:
+        raise Oops("Winlink send needs Pat on this computer. Use Download ICS-214 CSV and attach it in your Winlink program.")
+    rows = entries(sh)
+    lines = report_lines(sh, rows)
     lines += ["", "%d entries. Spreadsheet copy attached (CSV)." % len(rows), "-- %s via ELMHR" % OP]
     d = tempfile.mkdtemp()
     try:
@@ -241,11 +247,42 @@ def roster_file(team=""):
     return out
 
 
+SORTS = ("suffix", "team", "call")                 # button order: by suffix, as entered, or A to Z
+
+
+def team_sort(t):
+    """The team's button order (teams/.sort.json); new teams sort by suffix."""
+    try:
+        return json.load(open(os.path.join(TEAMS, ".sort.json"))).get(t, "suffix")
+    except (OSError, ValueError):
+        return "suffix"
+
+
+def set_team_sort(t, mode):
+    path = os.path.join(TEAMS, ".sort.json")
+    try:
+        d = json.load(open(path))
+    except (OSError, ValueError):
+        d = {}
+    d[t] = mode
+    os.makedirs(TEAMS, exist_ok=True)
+    json.dump(d, open(path, "w"))
+
+
+def call_key(c):
+    """Sort key by suffix: KK7ROJ -> (ROJ, 7, KK). Net control hears the suffix first."""
+    m = re.match(r"([A-Z0-9]*?[A-Z]?)(\d)([A-Z]+)", c.split("/")[0].split("-")[0])
+    return (m.group(3), m.group(2), m.group(1)) if m else (c, "", "")
+
+
 def roster(team=""):
-    """Roster stations (the shift's team), then visitors who checked in this shift, each with in/out status."""
-    s, names = shift(), dict(roster_file(current_team(team)))
+    """Roster stations (the shift's team, in its button order), then visitors who checked in this shift."""
+    t = current_team(team)
+    s, names = shift(), dict(roster_file(t))
     st = checkins(s.get("name", "")) if s else {}
-    order = dict.fromkeys(list(names) + list(st))
+    mode = team_sort(t)
+    calls = sorted(names, key=call_key) if mode == "suffix" else sorted(names) if mode == "call" else list(names)
+    order = dict.fromkeys(calls + list(st))
     out = []
     for c in order:
         nm, _, role = names.get(c, "").partition("|")       # roster line: CALL  name | role or location
@@ -330,7 +367,8 @@ def get_roster(q):
     t = current_team(q.get("team", ""))
     return {"shift": s.get("name", ""), "mode": s.get("mode", "inout"), "stations": st, "team": t, "rteam": t,
             "teams": teams(), "teamsjson": json.dumps([{"value": n, "label": n} for n in teams()]),
-            **{"roster%d" % i: "" for i in range(8)},          # clears the 8 button rows after each tap
+            "sort": team_sort(t), "rsort": team_sort(t),
+            **{"roster%d" % i: "" for i in range(15)},         # clears the 15 button rows after each tap
             "rosterjson": json.dumps(opts)}      # roster shows even before a shift starts
 
 
@@ -342,6 +380,58 @@ def get_scripts(q):
     air = q.get("fill") == "1"
     return {"sname": n, "stext": fill(txt, q.get("shift", "")) if air else txt, "sview": "air" if air else "edit", "_": 0,
             "scriptsjson": json.dumps([{"value": x, "label": script_label(x)} for x in names])}
+
+
+def get_shifts(q):
+    """Every shift (event) in the log, newest first: for copying them all to a USB stick."""
+    rows = flux('from(bucket: "%s") |> range(start: 0) |> filter(fn: (r) => r._measurement == "ics214" and r._field == "note")'
+                ' |> group(columns: ["shift"]) |> last() |> group()' % BUCKET)
+    rows.sort(key=lambda r: r.get("_time", ""), reverse=True)
+    return {"shifts": [r["shift"] for r in rows if r.get("shift")]}
+
+
+def get_text(q):
+    sh = q.get("shift", "")
+    if not sh:
+        raise Oops("no shift chosen")
+    rows = entries(sh)
+    return "\n".join(report_lines(sh, rows) + ["", "%d entries." % len(rows)]) + "\n", "text/plain; charset=utf-8"
+
+
+def get_summary(q):
+    """After-action summary of one shift: period, time on the air, check-ins, frequencies."""
+    sh = q.get("shift", "")
+    if not sh:
+        raise Oops("no shift chosen")
+    rows = entries(sh)
+    L = ["EVENT: " + sh]
+    if not rows:
+        return "\n".join(L + ["  no entries", ""]), "text/plain; charset=utf-8"
+    a, b = local(rows[0]["_time"]), local(rows[-1]["_time"])
+    m = int((b - a).total_seconds() // 60)
+    first, calls, freqs = {}, set(), {}
+    for r in rows:
+        c = r.get("call", "")
+        if c and c != "-":
+            calls.add(c)
+        if r.get("note") == IN and c not in first:
+            first[c] = local(r["_time"]).strftime("%H:%M")
+        f = mhz(r)
+        if f:
+            freqs[f] = freqs.get(f, 0) + 1
+    L += ["  Operator:        %s" % OP,
+          "  Period:          %s to %s" % (a.strftime("%Y-%m-%d %H:%M"), b.strftime("%H:%M" if a.date() == b.date() else "%Y-%m-%d %H:%M")),
+          "  Time on the air: %d h %02d min (first to last log entry)" % (m // 60, m % 60),
+          "  Log entries:     %d" % len(rows),
+          "  Stations heard:  %d" % len(calls),
+          "  Checked in:      %d" % len(first)]
+    if first:
+        items = ["%s %s" % (c, t) for c, t in sorted(first.items(), key=lambda x: x[1])]
+        for i in range(0, len(items), 5):
+            L.append("    " + ",  ".join(items[i:i + 5]))
+    if freqs:
+        L.append("  Frequencies:     " + ", ".join("%s MHz (%d)" % kv for kv in sorted(freqs.items(), key=lambda x: -x[1])))
+    return "\n".join(L + [""]), "text/plain; charset=utf-8"
 
 
 def get_prefs(q):
@@ -406,6 +496,12 @@ def post_roster(b):
     team = team_name(b.get("team")) or DEFAULT_TEAM
     if team not in teams():
         raise Oops("no team called %s" % team, 404)
+    if act == "sort":
+        mode = str(b.get("sort", "suffix"))
+        if mode not in SORTS:
+            raise Oops("sort must be suffix, team or call")
+        set_team_sort(team, mode)
+        return {"ok": True, "call": team, "action": act, "team": team, "sort": mode}
     if act == "delteam":
         if team == DEFAULT_TEAM:
             raise Oops("the Net roster team can't be deleted (empty it instead)")
@@ -490,7 +586,8 @@ def post_winlink(b):
     return {"ok": True, "to": " ".join(to), "entries": n, "shift": sh}
 
 
-GET = {"/shift": get_shift, "/roster": get_roster, "/scripts": get_scripts, "/prefs": get_prefs, "/csv": get_csv}
+GET = {"/shift": get_shift, "/roster": get_roster, "/scripts": get_scripts, "/prefs": get_prefs, "/csv": get_csv, "/shifts": get_shifts, "/text": get_text,
+       "/summary": get_summary}
 POST = {"/shift": post_shift, "/log": post_log, "/roster": post_roster, "/checkin": post_checkin,
         "/script": post_script, "/deleteshift": post_deleteshift, "/winlink": post_winlink}
 
