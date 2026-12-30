@@ -1,6 +1,6 @@
 # License
 
-**ELMHR ICS-214 Activity Log**
+**ELMHR Go-Kit**
 Copyright 2026 Don Chase, WQ6K
 
 In plain words: anyone (hams, ARES/RACES groups, served agencies, clubs) may use, copy, share and change this kit
